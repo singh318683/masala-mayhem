@@ -28,4 +28,4 @@ The app ships with Google's **test** ads. Before submitting:
 Never tap your own live ads — AdMob can suspend the account. Use test ads or register your iPhone as a test device.
 
 ## Updating the game
-The web game lives in two places: the repo root (served by Vercel) and `ios/MasalaMayhem/web` (bundled in the app). Keep both in sync when the game changes.
+The web game lives at the repo root (served by Vercel). `ios/MasalaMayhem/web` is a copy bundled in the app: after changing the game run `scripts/sync-web.sh` (or `scripts/sync-web.sh --check` to see whether it's out of date). The lives / Daily Masala / streak features work on iOS too; "+1 life" uses the existing rewarded-ad message. Local reminders are Android-only for now.

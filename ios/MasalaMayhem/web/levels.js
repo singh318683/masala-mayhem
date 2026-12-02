@@ -35,21 +35,21 @@ window.MM_LEVELS = [
   /* ---------------- Assi Ghat ---------------- */
   {
     id: 1, ghat: 'Assi Ghat', title: 'Sunrise at Assi',
-    moves: 20, colors: 5, stars: [7500, 14000, 20000],
+    moves: 18, colors: 5, stars: [7500, 14000, 20000],
     goals: [{ type: 'score', target: 6000 }],
     layout: FULL,
     tip: 'Swap two neighbouring spices to line up 3 or more. Make a 2×2 square to grind a <b>Mortar &amp; Pestle</b> — it clears the 3×3 area around it.'
   },
   {
     id: 2, ghat: 'Assi Ghat', title: 'The Chai Stall',
-    moves: 22, colors: 5, stars: [7500, 14000, 20000],
+    moves: 20, colors: 5, stars: [7500, 14000, 20000],
     goals: [{ type: 'collect', tile: 'paan', count: 18 }, { type: 'collect', tile: 'saffron', count: 18 }],
     layout: FULL,
     tip: 'Line up 4 in a row to roll out a <b>Rolling Pin</b> — it flattens the whole line.'
   },
   {
     id: 3, ghat: 'Assi Ghat', title: 'Lamps on the Steps',
-    moves: 24, colors: 5, stars: [10000, 16000, 22500],
+    moves: 22, colors: 5, stars: [10000, 16000, 22500],
     goals: [{ type: 'diya' }],
     layout: [
       '........',
@@ -65,7 +65,7 @@ window.MM_LEVELS = [
   },
   {
     id: 4, ghat: 'Assi Ghat', title: 'Kachori Corner',
-    moves: 22, colors: 5, stars: [10000, 16000, 22500],
+    moves: 21, colors: 5, stars: [10000, 16000, 22500],
     goals: [{ type: 'collect', tile: 'cardamom', count: 24 }],
     layout: [
       'XX....XX',
@@ -149,7 +149,7 @@ window.MM_LEVELS = [
   /* ---------------- Kedar Ghat ---------------- */
   {
     id: 9, ghat: 'Kedar Ghat', title: 'The River Moves',
-    moves: 22, colors: 5, stars: [15000, 22500, 30000],
+    moves: 20, colors: 5, stars: [15000, 22500, 30000],
     goals: [{ type: 'score', target: 15000 }],
     currents: [3, 4],
     layout: FULL,
@@ -157,7 +157,7 @@ window.MM_LEVELS = [
   },
   {
     id: 10, ghat: 'Kedar Ghat', title: 'Boats and Lamps',
-    moves: 24, colors: 5, stars: [15000, 22500, 30000],
+    moves: 18, colors: 5, stars: [15000, 22500, 30000],
     goals: [{ type: 'diya' }],
     currents: [2, 5],
     layout: [
@@ -174,7 +174,7 @@ window.MM_LEVELS = [
   },
   {
     id: 11, ghat: 'Kedar Ghat', title: 'Festival Crowd',
-    moves: 32, colors: 6, stars: [17500, 25000, 35000],
+    moves: 36, colors: 6, stars: [17500, 25000, 35000],
     goals: [{ type: 'diya' }, { type: 'kulhad' }, { type: 'garland' }],
     layout: [
       'kk....kk',
@@ -192,7 +192,7 @@ window.MM_LEVELS = [
   /* ---------------- Dashashwamedh Ghat (finale) ---------------- */
   {
     id: 12, ghat: 'Dashashwamedh Ghat', title: 'Ganga Aarti', finale: true,
-    moves: 34, colors: 5, stars: [22500, 32500, 42500],
+    moves: 29, colors: 5, stars: [22500, 32500, 42500],
     goals: [{ type: 'diya' }, { type: 'garland' }],
     currents: [3, 4],
     layout: [

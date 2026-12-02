@@ -40,6 +40,11 @@
       <h1 class="logo">Masala<br>Mayhem</h1>
       <div class="subtitle">The Ghats of Varanasi</div>
       <button class="btn primary big" id="btnPlay">Play</button>
+      <div class="title-streak" id="titleStreak" hidden></div>
+    </div>
+    <div class="title-links">
+      <a href="https://masala-mayhem.vercel.app/privacy.html" target="_blank" rel="noopener">Privacy</a>
+      <button id="btnAdChoices" hidden>Ad privacy choices</button>
     </div>
     <div class="skyline">
       <div class="ghat-steps"></div>
@@ -60,6 +65,18 @@
       <div class="chip stars-chip">★ <span id="mapStars">0</span></div>
       <button class="icon-btn" id="btnMuteMap" aria-label="Sound">🔊</button>
     </header>
+    <div class="map-status" id="mapStatus">
+      <div class="status-row">
+        <button class="lives-pill" id="livesPill" aria-label="Lives"><span class="hearts" id="livesHearts"></span><span class="lives-timer" id="livesTimer">Full</span></button>
+        <button class="streak-pill" id="streakPill" aria-label="Daily streak">🔥 <b id="streakCount">0</b></button>
+        <button class="icon-btn bell" id="btnNotif" aria-label="Reminders" hidden>🔔</button>
+      </div>
+      <button class="daily-card" id="dailyCard">
+        <span class="daily-ico">🍛</span>
+        <span class="daily-text"><b>Daily Masala</b><small id="dailySub">Today’s dish</small></span>
+        <span class="daily-cta" id="dailyCta">Play ›</span>
+      </button>
+    </div>
     <div class="map-scroll" id="mapScroll">
       <div class="map-inner">
         <div class="map-river"></div>
