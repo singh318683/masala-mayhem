@@ -25,9 +25,9 @@ npx serve .
 - Region reward: a **Malaiyo** recipe card
 
 ## Coming back every day
-- **Daily Masala** — a new puzzle every calendar day, built from the date (everyone at the same progress gets the same level and opening board). It only uses mechanics the player has already met on the map, never costs a life, and the first win of the day gives +1 Rolling Pin and +1 Whisk (+1 Saffron Drop for 3 stars).
+- **Daily Masala** — a new puzzle every calendar day, built from the date (everyone at the same progress gets the same level and opening board). It only uses mechanics the player has already met on the map, costs a life like the other levels (lost or quit after a move, or closing the game mid-puzzle), and the first win of the day gives +1 Rolling Pin and +1 Whisk (+1 Saffron Drop for 3 stars).
 - **Daily streak** — open the game on consecutive days for a reward (Day 7: +2 of every booster, lives refilled and a Saffron Shield). The shield forgives one missed day; a longer gap starts a fresh streak and the best streak is remembered. Shown on the title screen and the map.
-- **Lives** — 5 lives, one comes back every 20 minutes (timestamps, so it keeps counting while the game is closed). A life is used only when a level is lost or abandoned after making a move (closing the app mid-level counts too). At 0 lives levels can't be started; the Daily Masala is still playable. In the apps a short video gives +1 life.
+- **Lives** — 5 lives, one comes back every 20 minutes (timestamps, so it keeps counting while the game is closed). A life is used only when a level is lost or abandoned after making a move (closing the app mid-level counts too). At 0 lives nothing can be started, including the Daily Masala. In the apps a short video gives +1 life; on the website the "Out of lives" box has a free "+1 life" button instead (only when lives are 0, can be used again whenever lives reach 0).
 - **"So close!"** — running out of moves shows how near you got (progress per goal and overall, "Only 3 diyas left!") and offers +5 moves once per attempt: free on the website, a rewarded video in the apps.
 
 Tunables: `lifeRefillMinutes` and `dailyReminderHour` can be added to `MM_CONFIG` in `levels.js`. Saves stay in `localStorage` under `masala-mayhem-v1`; older saves are upgraded in place (stars, scores and boosters are kept).

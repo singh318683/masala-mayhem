@@ -48,3 +48,24 @@ Command line: `cd android && ./gradlew assembleDebug` → `app/build/outputs/apk
    Make sure the privacy policy mentions ads and the advertising ID, and add Android to it.
 6. Optional: in Play Console → Device catalog, exclude tablets if you only want phones (Android 16 ignores the
    portrait lock on large screens; the game still works there).
+
+## Open it in Android Studio on Windows and run it on an emulator
+
+1. **Get the code.** Install Git for Windows if you don't have it (https://git-scm.com). In a folder like `Documents`, right-click → **Open Git Bash here** (or open PowerShell) and run:
+   ```
+   git clone https://github.com/singh318683/masala-mayhem.git
+   cd masala-mayhem
+   git checkout feature/android-engagement
+   ```
+   Already cloned it? Open Git Bash in the `masala-mayhem` folder and run `git pull`, then `git checkout feature/android-engagement`.
+2. **Open the Android project.** Start Android Studio (the same one you use for Drishti). Choose **File → Open…**, go into the `masala-mayhem` folder, select the **`android`** folder (not the repo root, and not `android/app`), and click **OK**. If it asks "Trust Project?", click **Trust Project**.
+3. **Let Gradle sync.** Wait for the progress bar at the bottom ("Gradle sync") to finish. The first sync downloads Gradle 9.3.1 and the libraries, so it can take a few minutes. If a banner says "Gradle files have changed", click **Sync Now**.
+4. **Pick an emulator.** Open the **Device Manager** (the phone icon on the right, or **View → Tool Windows → Device Manager**). Use an existing emulator, or click **+ → Create Virtual Device**, pick **Pixel 6** (or similar), choose a system image with **API 24 or newer** (download it if asked), and click **Finish**. Then press ▶ next to the emulator to start it.
+5. **Run.** In the toolbar at the top, make sure the run configuration says **app** and the device is your emulator, then click the green **Run ▶** (or press Shift+F10). Masala Mayhem opens with Google's **test** ads, which are safe to tap.
+
+### Version gotchas (same setup as Drishti)
+- **Android Gradle Plugin 9.1.0 + Gradle 9.3.1**, like Drishti. If Studio offers to "upgrade" the Android Gradle Plugin, say **Don't remind me / Cancel** for now; newer AGP versions may not sync in your Studio.
+- **Java:** AGP 9.1 needs **JDK 17 or newer**. The JDK bundled with current Android Studio (21) is fine: **File → Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK** should say *jbr-21* (or another 17+). An older JDK gives "Android Gradle plugin requires Java 17".
+- **SDK:** compile/target SDK **36**. If sync says "SDK platform 36 is missing", click the link to install it (or **Tools → SDK Manager → Android 15/16 (API 36)**).
+- **minSdk is 24** (Android 7.0), because the Google Mobile Ads library needs it. Emulators on API 24+ are fine.
+- Open **`android`**, not the top-level repo folder: the top level is the website, and Studio won't find the Android project there.

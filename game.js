@@ -1161,8 +1161,7 @@ function showLoseModal() {
     const g = open[0];
     lead = `Only <b>${goalLeftPhrase(g, goalStatus(g).left)}</b> ${g.type === 'score' ? 'to go' : 'left'}!`;
   } else lead = `You got <b>${pct}%</b> of the way there.`;
-  const lifeNote = G.daily ? '<p class="life-note">The Daily Masala never costs a life.</p>'
-    : G.touched ? `<p class="life-note">Giving up uses 1 ${HEART_ICON} — ${Math.max(0, livesNow() - 1)} left after this.</p>` : '';
+  const lifeNote = G.touched ? `<p class="life-note">Giving up uses 1 ${HEART_ICON} — ${Math.max(0, livesNow() - 1)} left after this.</p>` : '';
   openModal(`
     <div class="modal-kicker">${G.L.ghat}</div>
     <h2>${close ? 'So close!' : 'Out of moves!'}</h2>
@@ -1248,13 +1247,18 @@ $('#modal').addEventListener('click', e => {
   switch (act) {
     case 'start': closeModal(); G.busy = false; scheduleHint(); break;
     case 'next': closeModal(); maybeInterstitial(); if (requireLife()) startLevel(G.idx + 1); break;
-    case 'retry':
+    case 'retry': {
       closeModal(); settleLoss(); maybeInterstitial();
-      if (G.daily) startDaily();
-      else if (requireLife()) startLevel(G.idx);
+      if (!requireLife()) break;
+      if (G.daily) startDaily(); else startLevel(G.idx);
       break;
+    }
     case 'map': closeModal(); settleLoss(); maybeInterstitial(); goMap(); break;
-    case 'daily': closeModal(); startDaily(); break;
+    case 'daily': closeModal(); if (requireLife()) startDaily(); break;
+    case 'freelife':   // website only (no ad bridge): free +1 life, only when lives are 0
+      if (Native.on || livesNow() > 0) { closeModal(); break; }
+      addLives(1); closeModal(); toast('+1 life ♥'); Sound.born();
+      break;
     case 'claim': closeModal(); save.streak.pending = null; persist(); renderStatus(); afterMapShown(); break;
     case 'adlife':
       btn.disabled = true;
@@ -1402,7 +1406,7 @@ function addLives(n) {
 function markAttempt() {
   if (!G || G.touched) return;
   G.touched = true;
-  if (!G.daily) { save.pendingLoss = G.L.id; persist(); }
+  save.pendingLoss = G.L.id; persist();   // story levels and the Daily Masala alike
 }
 function settleLoss() {
   if (G) G.touched = false;
@@ -1423,16 +1427,15 @@ function heartsHTML(n) {
 }
 function showNoLives() {
   Sound.bad();
-  const dailyOpen = !(save.daily.day === dayKey() && save.daily.won);
   openModal(`
     <div class="modal-kicker">The kitchen needs a short break</div>
     <h2>Out of lives</h2>
     <div class="hearts-big">${heartsHTML(0)}</div>
     <p>Next life in <b data-timer="life">${fmtClock(nextLifeIn())}</b>.<br>One life comes back every ${Math.round(LIFE_MS / 60000)} minutes.</p>
-    <p class="life-note">The Daily Masala is always free to play${dailyOpen ? '' : ' (today\'s reward is already yours)'}.</p>
+    ${Native.on ? '' : '<p class="life-note">Or grab a free life and keep cooking.</p>'}
     <div class="modal-btns">
-      ${Native.on ? '<button class="btn primary" data-act="adlife">▶ Watch a video: +1 life</button>' : ''}
-      <button class="btn ${Native.on ? 'ghost' : 'primary'}" data-act="daily">Play the Daily Masala</button>
+      ${Native.on ? '<button class="btn primary" data-act="adlife">▶ Watch a video: +1 life</button>'
+                  : '<button class="btn primary" data-act="freelife">♥ +1 life (free)</button>'}
       <button class="btn ghost" data-act="close">OK</button>
     </div>`, 'nolives');
 }
@@ -1604,10 +1607,11 @@ function makeDaily(key = dayKey(), tier = dailyTier()) {
     ghat: 'Daily Masala', title: DAILY_DISHES[hashStr(key) % DAILY_DISHES.length], dateLabel,
     moves, colors, stars, goals, currents,
     layout: grid.map(row => row.join('')),
-    tip: 'A new dish is on the stove every day. Win it for a bonus — the Daily Masala never costs a life.'
+    tip: 'A new dish is on the stove every day. Win it for a bonus.'
   };
 }
 function startDaily() {
+  if (livesNow() <= 0) { showNoLives(); return; }   // the Daily Masala costs a life like other levels
   closeModal();
   const L = makeDaily();
   const d = save.daily;
@@ -1782,7 +1786,7 @@ if (Native.on) {
 $('#btnBack').addEventListener('click', () => {
   Sound.click();
   if (!G || G.over) { goMap(); return; }
-  const cost = G.touched && !G.daily ? ` Leaving now uses 1 ${HEART_ICON}.` : '';
+  const cost = G && G.touched ? ` Leaving now uses 1 ${HEART_ICON}.` : '';
   openModal(`<h2>Leave the kitchen?</h2><p>Your progress on this level will be lost.${cost}</p>
     <div class="modal-btns"><button class="btn primary" data-act="stay">Keep cooking</button><button class="btn ghost" data-act="leave">Leave</button></div>`);
 });
