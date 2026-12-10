@@ -28,11 +28,11 @@ Command line: `cd android && ./gradlew assembleDebug` → `app/build/outputs/apk
 | Reminders | `Reminders.kt` | Opt-in. "Lives are full" + one Daily Masala reminder a day at 6 pm. The game asks after the player first loses a life or clears 3 levels — never on first launch. The 🔔 on the map turns them on/off. Inexact alarms, re-armed after reboot. |
 
 ## Before the Play Store release
-1. **AdMob:** add an *Android* app "Masala Mayhem" in AdMob (the iOS one can't be reused), create Banner,
-   Interstitial and Rewarded units, and paste the four IDs into `android/gradle.properties`
-   (`mm.admob.appId`, `mm.admob.banner`, `mm.admob.interstitial`, `mm.admob.rewarded`).
-   A release build **fails on purpose** until they are filled in. Then link the app to its Play listing in AdMob
-   and make sure `https://ikshana-solutions.com/app-ads.txt` lists the publisher (it's the same publisher ID as iOS).
+1. **AdMob (done):** the Android app exists in AdMob and its four IDs (app, Banner, Interstitial, Rewarded)
+   are in `android/gradle.properties`. Release builds use them; debug builds still use Google's test IDs.
+   The release build still fails on purpose if an ID is emptied or set to a test ID. Next, in AdMob link the app
+   to its Play listing once the listing exists, and make sure `https://ikshana-solutions.com/app-ads.txt`
+   lists the publisher (it's the same publisher ID as iOS).
 2. **AdMob → Privacy & messaging:** publish a GDPR (EU/UK) consent message for the Android app. Without it the
    UMP form can't show and ads won't serve in those regions. The title screen shows "Ad privacy choices" so players can change consent.
 3. **Upload key:** create a keystore (Android Studio → Build → Generate Signed App Bundle → Create new), keep it and its passwords
@@ -69,3 +69,34 @@ Command line: `cd android && ./gradlew assembleDebug` → `app/build/outputs/apk
 - **SDK:** compile/target SDK **36**. If sync says "SDK platform 36 is missing", click the link to install it (or **Tools → SDK Manager → Android 15/16 (API 36)**).
 - **minSdk is 24** (Android 7.0), because the Google Mobile Ads library needs it. Emulators on API 24+ are fine.
 - Open **`android`**, not the top-level repo folder: the top level is the website, and Studio won't find the Android project there.
+
+## Make the signed release bundle for Google Play (Windows)
+
+1. **Get the latest code.** Close nothing; in `C:\Users\sudha\masala-mayhem`, right-click → **Open Git Bash here** and run:
+   ```
+   git checkout feature/android-engagement
+   git pull
+   ```
+   Back in Android Studio, if a banner says Gradle files changed, click **Sync Now**.
+2. **Open the wizard.** Menu **Build → Generate Signed App Bundle or APK…** → choose **Android App Bundle** → **Next**.
+3. **Create the upload keystore.** Under *Key store path*, click **Create new…** and fill in:
+   - **Key store path:** a safe folder **outside** the repo and outside OneDrive/Google Drive sync, e.g.
+     `C:\Users\sudha\Keystores\masala-mayhem-upload.jks` (create the `Keystores` folder first).
+   - **Password / Confirm:** a strong, unique password. Write it down.
+   - **Alias:** `upload`
+   - **Password (key):** same as above or another strong one. Write it down.
+   - **Validity (years):** `25` or more (Google asks for an expiry after 22 Oct 2033).
+   - **Certificate:** at least one field, e.g. First and Last Name *Ikshana Solutions*, Organization *Ikshana Solutions*, Country *US*.
+   Click **OK**.
+4. Tick **Remember passwords** only if this PC is private. Click **Next**.
+5. **Build Variants:** choose **release**. Signature versions: leave **V1/V2** as offered (default is fine). Click **Create** (or **Finish**).
+6. **Find the file.** When it finishes, a notification says "Generate Signed Bundle", with a **locate** link. The file is
+   `C:\Users\sudha\masala-mayhem\android\app\release\app-release.aab`. This is the file you upload to the Play Console.
+7. **Back up the keystore and passwords now.** Copy `masala-mayhem-upload.jks` plus the passwords to at least two safe
+   places (a password manager and an offline USB drive, or a private cloud folder). If you lose them you can't update
+   the app yourself; with Play App Signing, Google support can reset the upload key, but that takes time. Never put the
+   keystore or its passwords in the repo, in git, or in a shared folder (the project ignores `*.jks` and `keystore.properties`).
+
+Notes:
+- The version is **versionCode 1, versionName 1.0.0**. Each later upload needs a higher versionCode (edit `app/build.gradle.kts`).
+- Never test ads by tapping real ads in the release build on your phone; use the debug build (test ads) instead.
