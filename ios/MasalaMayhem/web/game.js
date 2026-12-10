@@ -10,8 +10,11 @@ const SAVE_KEY = 'masala-mayhem-v1';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
-const sleep = ms => new Promise(res => setTimeout(res, ms));
-const rand = n => Math.floor(Math.random() * n);
+// ?fast=1 skips animation pauses (used by the automated difficulty simulation)
+const FAST = /[?&]fast=1\b/.test(location.search);
+const sleep = ms => new Promise(res => setTimeout(res, FAST ? 0 : ms));
+let rng = Math.random;   // swapped for a seeded generator while the Daily Masala board is dealt
+const rand = n => Math.floor(rng() * n);
 const K = (r, c) => r * COLS + c;
 const RC = k => [Math.floor(k / COLS), k % COLS];
 const inBounds = (r, c) => r >= 0 && r < ROWS && c >= 0 && c < COLS;
@@ -21,36 +24,82 @@ const DIRS4 = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 /* =========================================================
    Save data
    ========================================================= */
+const SAVE_VERSION = 2;
+const MAX_LIVES = 5;
+const LIFE_MS = (CONFIG.lifeRefillMinutes || 20) * 60 * 1000;
+
 function defaultSave() {
-  return { stars: {}, best: {}, boosters: { pin: 3, whisk: 3, saffron: 2 }, muted: false, recipeSeen: false };
+  return {
+    ver: SAVE_VERSION,
+    stars: {}, best: {}, boosters: { pin: 3, whisk: 3, saffron: 2 }, muted: false, recipeSeen: false,
+    // lives: `livesAt` is when the current refill timer started (0 when lives are full)
+    lives: MAX_LIVES, livesAt: 0,
+    // id of a level the player has made a move in but not finished (counts as a loss if abandoned)
+    pendingLoss: null,
+    // daily login streak. `shield` forgives one missed day; a new one comes with every Day-7 reward.
+    streak: { count: 0, best: 0, lastDay: null, shield: 1, pending: null },
+    // today's Daily Masala
+    daily: { day: null, won: false, stars: 0, best: 0, total: 0 },
+    // reminders (Android): null = never asked, 'on', 'off'
+    notif: null
+  };
 }
 let save = defaultSave();
 try {
   const raw = localStorage.getItem(SAVE_KEY);
   if (raw) {
     const s = JSON.parse(raw);
-    save = Object.assign(defaultSave(), s);
+    const d = defaultSave();
+    save = Object.assign(d, s);
     save.boosters = Object.assign(defaultSave().boosters, s.boosters || {});
+    save.streak = Object.assign(defaultSave().streak, s.streak || {});
+    save.daily = Object.assign(defaultSave().daily, s.daily || {});
+    // v1 saves (before lives/streaks) start with full lives and a fresh streak
+    if (!s.ver) { save.lives = MAX_LIVES; save.livesAt = 0; save.pendingLoss = null; }
+    if (typeof save.lives !== 'number' || !isFinite(save.lives)) save.lives = MAX_LIVES;
+    save.lives = Math.max(0, Math.min(MAX_LIVES, Math.floor(save.lives)));
+    save.ver = SAVE_VERSION;
   }
 } catch (e) { /* storage unavailable — play without saving */ }
 function persist() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) {} }
 
+/* ---------- dates (player's local calendar day) ---------- */
+const pad2 = n => String(n).padStart(2, '0');
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const dayNum = key => { const [y, m, d] = key.split('-').map(Number); return Math.round(Date.UTC(y, m - 1, d) / 86400000); };
+function nextMidnight() { const d = new Date(); d.setHours(24, 0, 0, 0); return d.getTime(); }
+function fmtClock(ms) {
+  const t = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = t % 60;
+  return h ? `${h}h ${pad2(m)}m` : `${m}:${pad2(s)}`;
+}
+
 /* =========================================================
    Native bridge (iOS app). On the website none of this runs.
    ========================================================= */
+/* iOS: window.webkit.messageHandlers.mm   Android: window.MMAndroid (addJavascriptInterface)
+   Both receive the same messages: { type: 'screen' | 'interstitial' | 'rewarded' | ... } */
 const Native = (() => {
-  const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mm;
+  const ios = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mm;
+  const android = window.MMAndroid && typeof window.MMAndroid.postMessage === 'function' ? window.MMAndroid : null;
+  let caps = {};
+  if (android && typeof android.caps === 'function') { try { caps = JSON.parse(android.caps() || '{}') || {}; } catch (e) {} }
+  const send = msg => {
+    try { if (ios) ios.postMessage(msg); else if (android) android.postMessage(JSON.stringify(msg)); } catch (e) {}
+  };
   const waiting = {};
   let n = 0;
   return {
-    on: !!h,
-    post(msg) { if (h) { try { h.postMessage(msg); } catch (e) {} } },
-    // resolves true if the player watched the whole rewarded ad
+    on: !!(ios || android),
+    platform: ios ? 'ios' : android ? 'android' : 'web',
+    caps,            // e.g. { notifications: true } on Android
+    post: send,
+    // resolves true if the player watched the whole rewarded ad (always true on the website)
     rewarded() {
       return new Promise(res => {
-        if (!h) { res(true); return; }
+        if (!ios && !android) { res(true); return; }
         const id = ++n; waiting[id] = res;
-        h.postMessage({ type: 'rewarded', id });
+        send({ type: 'rewarded', id });
       });
     },
     resolve(id, ok) { const f = waiting[id]; delete waiting[id]; if (f) f(!!ok); }
@@ -60,7 +109,16 @@ window.MMNative = {
   onReward(id, ok) {
     Native.resolve(id, ok);
     if (!ok) toast('No video available right now — try again in a moment');
-  }
+  },
+  // Android: answer to { type: 'notifPermission' }
+  onNotifPermission(granted) {
+    save.notif = granted ? 'on' : 'off'; persist();
+    syncReminders(); renderStatus();
+    toast(granted ? 'Reminders on — we\'ll nudge you gently' : 'No problem — reminders stay off');
+  },
+  // Android back button. Returns true if the game handled it, false to let the app close.
+  back() { return handleBack(); },
+  toast(msg) { toast(String(msg)); }
 };
 let levelsFinished = 0;
 function maybeInterstitial() {
@@ -405,13 +463,14 @@ function findMove() {
 /* =========================================================
    Level setup
    ========================================================= */
-function startLevel(idx) {
-  const L = LEVELS[idx];
+function startLevel(idx, level) {
+  const L = level || LEVELS[idx];
   G = {
     idx, L, cells: [], score: 0, moves: L.moves,
     collected: new Array(TILES.length).fill(0),
     busy: true, over: false, sel: null, booster: null,
-    tileId: 0, combo: 0, extraUsed: false, hintTimer: null
+    tileId: 0, combo: 0, extraUsed: false, hintTimer: null,
+    daily: !!L.daily, touched: false, nearCheered: false
   };
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const ch = L.layout[r][c];
@@ -433,9 +492,11 @@ function startLevel(idx) {
     kulhad: G.cells.filter(c => c.k).length,
     garland: G.cells.filter(c => c.g).length
   };
-  fillInitial();
+  // the Daily Masala deals the same opening board to everyone that day
+  if (L.seed !== undefined) { rng = seededRandom(L.seed); try { fillInitial(); } finally { rng = Math.random; } }
+  else fillInitial();
   $('#hudGhat').textContent = L.ghat;
-  $('#hudTitle').textContent = `${L.id}. ${L.title}`;
+  $('#hudTitle').textContent = L.daily ? L.title : `${L.id}. ${L.title}`;
   show('game');
   buildBoardDOM();
   setupStarMarks();
@@ -807,13 +868,13 @@ async function trySwap(a, b) {
   const ta = G.cells[a].t, tb = G.cells[b].t;
   let valid = false;
   if (ta.s && tb.s) {
-    valid = true; G.moves--; updateHUD();
+    valid = true; G.moves--; markAttempt(); updateHUD();
     G.combo = 1; cheer('Double masala!');
     await applyClear(new Set([a, b]), []);
     await gravity();
     await resolveBoard(null);
   } else if (anyMatch()) {
-    valid = true; G.moves--; updateHUD();
+    valid = true; G.moves--; markAttempt(); updateHUD();
     await resolveBoard([b, a]);
   } else {
     swapData(a, b); positionAll(); Sound.bad();
@@ -831,6 +892,8 @@ async function afterMove(isMove) {
   }
   if (goalsDone()) { await win(); return; }
   if (G.moves <= 0) { await lose(); return; }
+  // near-miss tension: a nudge when the dish is nearly done and moves are running out
+  if (!G.nearCheered && G.moves <= 3 && goalProgress() >= 0.8) { G.nearCheered = true; cheer('Almost there!'); }
   if (!findMove()) await shuffleBoard(true);
 }
 
@@ -945,7 +1008,7 @@ async function useBoosterAt(k) {
   }
   if (b.id === 'pin' && cell.v) return;
   G.booster = null;
-  G.busy = true; clearHint();
+  G.busy = true; clearHint(); markAttempt();
   save.boosters[b.id]--; persist(); renderBoosters();
 
   if (b.id === 'pin') {
@@ -989,6 +1052,24 @@ function goalStatus(g) {
   return { left, done: left === 0 };
 }
 const goalsDone = () => G.L.goals.every(g => goalStatus(g).done);
+function goalFraction(g) {
+  const s = goalStatus(g);
+  if (s.done) return 1;
+  const total = g.type === 'score' ? g.target : g.type === 'collect' ? g.count : (G.totals[g.type] || 1);
+  return Math.max(0, Math.min(1, 1 - s.left / total));
+}
+const goalProgress = () => G.L.goals.reduce((a, g) => a + goalFraction(g), 0) / G.L.goals.length;
+const PLURAL = { paan: 'paan leaves', saffron: 'saffron', cardamom: 'cardamom', fennel: 'fennel', rose: 'rose petals', chili: 'red chilies' };
+function goalLeftPhrase(g, left) {
+  switch (g.type) {
+    case 'score': return `${fmtK(left)} points`;
+    case 'collect': return `${left} ${left === 1 ? TILES.find(t => t.id === g.tile).name.toLowerCase() : PLURAL[g.tile] || TILES.find(t => t.id === g.tile).name.toLowerCase()}`;
+    case 'diya': return `${left} ${left === 1 ? 'diya' : 'diyas'}`;
+    case 'kulhad': return `${left} ${left === 1 ? 'kulhad' : 'kulhads'}`;
+    case 'garland': return `${left} ${left === 1 ? 'garland' : 'garlands'}`;
+  }
+  return String(left);
+}
 const fmtK = n => n >= 1000 ? (n / 1000).toFixed(n % 1000 ? 1 : 0) + 'k' : String(n);
 
 function setupStarMarks() {
@@ -1044,6 +1125,8 @@ async function win() {
 
   const st = G.L.stars;
   const stars = G.score >= st[2] ? 3 : G.score >= st[1] ? 2 : 1;
+  save.pendingLoss = null;
+  if (G.daily) { winDaily(stars); return; }
   const id = G.L.id;
   const firstClear = !save.stars[id];
   save.stars[id] = Math.max(save.stars[id] || 0, stars);
@@ -1059,17 +1142,35 @@ async function lose() {
   G.over = true; G.ended = true; clearHint();
   await sleep(400);
   Sound.lose();
-  const left = G.L.goals.filter(g => !goalStatus(g).done).map(g => {
-    const s = goalStatus(g);
-    return `<li><span class="gi">${goalIcon(g)}</span><span>${g.type === 'score' ? fmtK(s.left) + ' points short' : s.left + ' left'}</span></li>`;
+  showLoseModal();
+}
+
+/* "So close!" — show how near the player got, offer +5 moves once per attempt */
+function showLoseModal() {
+  const open = G.L.goals.filter(g => !goalStatus(g).done);
+  const pct = Math.round(goalProgress() * 100);
+  const close = pct >= 70;
+  const rows = G.L.goals.map(g => {
+    const s = goalStatus(g), f = Math.round(goalFraction(g) * 100);
+    return `<li class="${s.done ? 'done' : ''}"><span class="gi">${goalIcon(g)}</span>
+      <span class="gl-text">${s.done ? 'Done!' : g.type === 'score' ? fmtK(s.left) + ' points short' : s.left + ' left'}
+        <span class="gl-bar"><i style="width:${f}%"></i></span></span></li>`;
   }).join('');
+  let lead;
+  if (open.length === 1) {
+    const g = open[0];
+    lead = `Only <b>${goalLeftPhrase(g, goalStatus(g).left)}</b> ${g.type === 'score' ? 'to go' : 'left'}!`;
+  } else lead = `You got <b>${pct}%</b> of the way there.`;
+  const lifeNote = G.touched ? `<p class="life-note">Giving up uses 1 ${HEART_ICON} — ${Math.max(0, livesNow() - 1)} left after this.</p>` : '';
   openModal(`
     <div class="modal-kicker">${G.L.ghat}</div>
-    <h2>Out of moves!</h2>
-    <p>So close — the dish isn't finished yet.</p>
-    <ul class="goal-list">${left}</ul>
+    <h2>${close ? 'So close!' : 'Out of moves!'}</h2>
+    <p class="near-lead">${lead}</p>
+    <div class="near-meter"><i style="width:${pct}%"></i><span>${pct}%</span></div>
+    <ul class="goal-list near">${rows}</ul>
+    ${lifeNote}
     <div class="modal-btns">
-      ${G.extraUsed ? '' : `<button class="btn primary" data-act="extra">${Native.on ? '▶ Watch a video: +5 moves' : '+5 moves'}</button>`}
+      ${G.extraUsed ? '' : `<button class="btn primary" data-act="extra">${Native.on ? '▶ Watch a video: +5 moves' : 'Keep cooking: +5 moves'}</button>`}
       <button class="btn ${G.extraUsed ? 'primary' : 'ghost'}" data-act="retry">Try again</button>
       <button class="btn ghost" data-act="map">Map</button>
     </div>`);
@@ -1098,7 +1199,7 @@ function showWinModal(stars, reward, firstClear) {
 function showIntro() {
   const L = G.L;
   openModal(`
-    <div class="modal-kicker">${L.ghat} · Level ${L.id}</div>
+    <div class="modal-kicker">${L.daily ? `Daily Masala · ${L.dateLabel}` : `${L.ghat} · Level ${L.id}`}</div>
     <h2>${L.title}</h2>
     <ul class="goal-list">${L.goals.map(g => `<li><span class="gi">${goalIcon(g)}</span><span>${goalText(g)}</span></li>`).join('')}</ul>
     <p class="moves-note">${L.moves} moves</p>
@@ -1131,8 +1232,9 @@ function showRecipe() {
 /* =========================================================
    Modal + screens
    ========================================================= */
-function openModal(html) {
+function openModal(html, kind = '') {
   $('#modalCard').innerHTML = html;
+  $('#modalCard').dataset.kind = kind;
   $('#modal').classList.remove('hidden');
 }
 function closeModal() { $('#modal').classList.add('hidden'); }
@@ -1144,9 +1246,30 @@ $('#modal').addEventListener('click', e => {
   const act = btn.dataset.act;
   switch (act) {
     case 'start': closeModal(); G.busy = false; scheduleHint(); break;
-    case 'next': closeModal(); maybeInterstitial(); startLevel(G.idx + 1); break;
-    case 'retry': closeModal(); maybeInterstitial(); startLevel(G.idx); break;
-    case 'map': closeModal(); maybeInterstitial(); goMap(); break;
+    case 'next': closeModal(); maybeInterstitial(); if (requireLife()) startLevel(G.idx + 1); break;
+    case 'retry': {
+      closeModal(); settleLoss(); maybeInterstitial();
+      if (!requireLife()) break;
+      if (G.daily) startDaily(); else startLevel(G.idx);
+      break;
+    }
+    case 'map': closeModal(); settleLoss(); maybeInterstitial(); goMap(); break;
+    case 'daily': closeModal(); if (requireLife()) startDaily(); break;
+    case 'freelife':   // website only (no ad bridge): free +1 life, only when lives are 0
+      if (Native.on || livesNow() > 0) { closeModal(); break; }
+      addLives(1); closeModal(); toast('+1 life ♥'); Sound.born();
+      break;
+    case 'claim': closeModal(); save.streak.pending = null; persist(); renderStatus(); afterMapShown(); break;
+    case 'adlife':
+      btn.disabled = true;
+      Native.rewarded().then(ok => {
+        if (!ok) { btn.disabled = false; return; }
+        addLives(1); closeModal(); toast('+1 life ' + '❤️'); Sound.born();
+      });
+      break;
+    case 'notifyes': closeModal(); Native.post({ type: 'notifPermission' }); break;
+    case 'notifno': closeModal(); save.notif = 'off'; persist(); renderStatus(); toast('You can switch reminders on any time with the 🔔 button'); break;
+    case 'notifoff': closeModal(); save.notif = 'off'; persist(); syncReminders(); renderStatus(); toast('Reminders off'); break;
     case 'adbooster': {
       const id = btn.dataset.b;
       btn.disabled = true;
@@ -1178,7 +1301,7 @@ $('#modal').addEventListener('click', e => {
         updateHUD(); scheduleHint();
       });
       break;
-    case 'leave': closeModal(); goMap(); break;
+    case 'leave': closeModal(); settleLoss(); goMap(); break;
     case 'stay': closeModal(); break;
   }
 });
@@ -1190,12 +1313,14 @@ function show(name) {
 
 function goMap() {
   if (G) { clearHint(); G.over = true; }
+  checkStreak();
   renderMap();
   show('map');
   requestAnimationFrame(() => {
     const all = $$('.node.done'); const cur = $('.node.now') || all[all.length - 1];
     if (cur) cur.scrollIntoView({ block: 'center' });
   });
+  afterMapShown();
 }
 
 /* ---------- map ---------- */
@@ -1207,6 +1332,7 @@ function renderMap() {
   const total = Object.values(save.stars).reduce((a, b) => a + b, 0);
   $('#mapStars').textContent = `${total}/${LEVELS.length * 3}`;
   $('#btnRecipe').hidden = !save.stars[LEVELS[LEVELS.length - 1].id];
+  renderStatus();
 
   let lastGhat = null;
   LEVELS.forEach((L, i) => {
@@ -1238,8 +1364,412 @@ $('#mapList').addEventListener('click', e => {
   Sound.unlock();
   if (n.classList.contains('locked')) { Sound.bad(); toast('Finish the earlier levels to unlock this one'); return; }
   Sound.click();
-  startLevel(Number(n.dataset.i));
+  if (requireLife()) startLevel(Number(n.dataset.i));
 });
+
+/* =========================================================
+   Lives — 5 max, one comes back every 20 minutes (timestamps, so it
+   keeps counting while the app is closed). A life is only used when a
+   level is lost or abandoned after making a move.
+   ========================================================= */
+const HEART_ICON = '<span class="heart-ico">♥</span>';
+let livesLostThisSession = false;
+
+function refreshLives() {
+  const now = Date.now();
+  if (save.lives >= MAX_LIVES) { save.lives = MAX_LIVES; save.livesAt = 0; return; }
+  if (!save.livesAt || save.livesAt > now) { save.livesAt = now; persist(); }   // also covers a clock moved backwards
+  const n = Math.floor((now - save.livesAt) / LIFE_MS);
+  if (n > 0) {
+    save.lives = Math.min(MAX_LIVES, save.lives + n);
+    save.livesAt = save.lives >= MAX_LIVES ? 0 : save.livesAt + n * LIFE_MS;
+    persist();
+  }
+}
+function livesNow() { refreshLives(); return save.lives; }
+function nextLifeIn() { refreshLives(); return save.lives >= MAX_LIVES ? 0 : save.livesAt + LIFE_MS - Date.now(); }
+function livesFullAt() { refreshLives(); return save.lives >= MAX_LIVES ? 0 : save.livesAt + LIFE_MS * (MAX_LIVES - save.lives); }
+function loseLife() {
+  refreshLives();
+  if (save.lives >= MAX_LIVES) save.livesAt = Date.now();
+  save.lives = Math.max(0, save.lives - 1);
+  livesLostThisSession = true;
+  persist(); syncReminders(); renderStatus();
+}
+function addLives(n) {
+  refreshLives();
+  save.lives = Math.min(MAX_LIVES, save.lives + n);
+  if (save.lives >= MAX_LIVES) save.livesAt = 0;
+  persist(); syncReminders(); renderStatus();
+}
+// first real move of a level: from now on, abandoning or losing it costs a life
+function markAttempt() {
+  if (!G || G.touched) return;
+  G.touched = true;
+  save.pendingLoss = G.L.id; persist();   // story levels and the Daily Masala alike
+}
+function settleLoss() {
+  if (G) G.touched = false;
+  if (save.pendingLoss === null || save.pendingLoss === undefined) return;
+  save.pendingLoss = null;
+  loseLife();
+}
+function requireLife() {
+  if (livesNow() > 0) return true;
+  if (!$('#screen-map').classList.contains('active')) goMap();
+  showNoLives();
+  return false;
+}
+function heartsHTML(n) {
+  let o = '';
+  for (let i = 0; i < MAX_LIVES; i++) o += `<i class="${i < n ? 'on' : ''}">♥</i>`;
+  return o;
+}
+function showNoLives() {
+  Sound.bad();
+  openModal(`
+    <div class="modal-kicker">The kitchen needs a short break</div>
+    <h2>Out of lives</h2>
+    <div class="hearts-big">${heartsHTML(0)}</div>
+    <p>Next life in <b data-timer="life">${fmtClock(nextLifeIn())}</b>.<br>One life comes back every ${Math.round(LIFE_MS / 60000)} minutes.</p>
+    ${Native.on ? '' : '<p class="life-note">Or grab a free life and keep cooking.</p>'}
+    <div class="modal-btns">
+      ${Native.on ? '<button class="btn primary" data-act="adlife">▶ Watch a video: +1 life</button>'
+                  : '<button class="btn primary" data-act="freelife">♥ +1 life (free)</button>'}
+      <button class="btn ghost" data-act="close">OK</button>
+    </div>`, 'nolives');
+}
+
+/* =========================================================
+   Daily login streak — a reward for every day in a row, a bigger one on
+   day 7. Missing one day is forgiven once by the Saffron Shield; a longer
+   gap starts a fresh streak (the best streak is remembered).
+   ========================================================= */
+const STREAK_REWARDS = [
+  { pin: 1 },
+  { whisk: 1 },
+  { saffron: 1 },
+  { pin: 1, whisk: 1 },
+  { saffron: 1, lives: true },
+  { pin: 1, saffron: 1 },
+  { pin: 2, whisk: 2, saffron: 2, lives: true, shield: 1 }
+];
+const streakDay = count => ((Math.max(1, count) - 1) % 7) + 1;
+function rewardText(r) {
+  const out = [];
+  ['pin', 'whisk', 'saffron'].forEach(b => { if (r[b]) out.push(`+${r[b]} ${r[b] > 1 ? BOOSTER_NAMES[b] : BOOSTER_SINGLE[b]}`); });
+  if (r.lives) out.push('Lives refilled');
+  if (r.shield) out.push('+1 Saffron Shield');
+  return out.join(' · ');
+}
+function applyReward(r) {
+  ['pin', 'whisk', 'saffron'].forEach(b => { if (r[b]) save.boosters[b] += r[b]; });
+  if (r.shield) save.streak.shield = Math.min(1, (save.streak.shield || 0) + r.shield);
+  if (r.lives) { save.lives = MAX_LIVES; save.livesAt = 0; }
+}
+function checkStreak() {
+  const today = dayKey(), st = save.streak;
+  if (st.lastDay === today) return false;
+  let note = '';
+  if (st.lastDay) {
+    const gap = dayNum(today) - dayNum(st.lastDay);
+    if (gap <= 0) return false;                       // clock moved backwards — do nothing
+    if (gap === 1) st.count++;
+    else if (gap === 2 && st.shield > 0) { st.shield--; st.count++; note = 'shield'; }
+    else { if (st.count > 1) note = 'reset'; st.count = 1; }
+  } else st.count = 1;
+  st.best = Math.max(st.best || 0, st.count);
+  st.lastDay = today;
+  const reward = STREAK_REWARDS[streakDay(st.count) - 1];
+  applyReward(reward);
+  st.pending = { count: st.count, note, reward };
+  persist(); syncReminders();
+  return true;
+}
+function streakAlive() {
+  const st = save.streak;
+  if (!st.lastDay || !st.count) return false;
+  const gap = dayNum(dayKey()) - dayNum(st.lastDay);
+  return gap <= 1 || (gap === 2 && st.shield > 0);
+}
+function showStreakModal(p) {
+  const day = streakDay(p.count);
+  const track = STREAK_REWARDS.map((r, i) => {
+    const n = i + 1;
+    return `<div class="sday ${n < day ? 'past' : n === day ? 'today' : ''} ${n === 7 ? 'big' : ''}"><small>Day ${n}</small><span>${n === 7 ? '🎁' : n < day ? '✓' : '🌶️'}</span></div>`;
+  }).join('');
+  const note = p.note === 'shield' ? '<p class="streak-note">You missed a day, but your <b>Saffron Shield</b> kept the streak going!</p>'
+    : p.note === 'reset' ? `<p class="streak-note">Welcome back! A fresh streak starts today. Your best is <b>${save.streak.best} days</b>.</p>` : '';
+  openModal(`
+    <div class="modal-kicker">Daily reward</div>
+    <h2>🔥 ${p.count === 1 ? 'Day 1' : `${p.count}-day streak!`}</h2>
+    <div class="streak-track">${track}</div>
+    ${note}
+    <p class="reward">${rewardText(p.reward)}</p>
+    <p class="streak-sub">${day === 7 ? 'A whole week — shabash! The track starts again tomorrow.' : `Come back tomorrow for Day ${day + 1}${day + 1 === 7 ? ' — the big masala box' : ''}.`}</p>
+    <div class="modal-btns"><button class="btn primary" data-act="claim">Shukriya!</button></div>`, 'streak');
+}
+
+/* =========================================================
+   Daily Masala — one generated puzzle per calendar day. The level is
+   built from the date (same date → same level and opening board) using
+   only mechanics the player has already met on the map.
+   ========================================================= */
+function hashStr(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function seededRandom(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const DAILY_DISHES = ['Aloo Tikki', 'Kachori Sabzi', 'Masala Chai', 'Jalebi Rush', 'Thandai', 'Lassi Swirl', 'Tamatar Chaat',
+  'Baati Chokha', 'Rabri', 'Chura Matar', 'Banarasi Paan', 'Launglata', 'Dahi Vada', 'Gol Gappe', 'Peda Plate', 'Kulhad Chai',
+  'Malpua', 'Chena Dahi', 'Kesar Kheer', 'Imarti'];
+function clearedCount() { let n = 0; while (n < LEVELS.length && save.stars[LEVELS[n].id]) n++; return n; }
+// which mechanics the player has met: 0 basic · 1 +diyas (after lvl 3) · 2 +garlands (5) · 3 +kulhads (6) · 4 +currents (9)
+function dailyTier(cleared = clearedCount()) { return cleared >= 9 ? 4 : cleared >= 6 ? 3 : cleared >= 5 ? 2 : cleared >= 3 ? 1 : 0; }
+const round500 = n => Math.max(500, Math.round(n / 500) * 500);
+
+function makeDaily(key = dayKey(), tier = dailyTier()) {
+  const r = seededRandom(hashStr(`masala-daily:${key}:${tier}`));
+  const ri = n => Math.floor(r() * n);
+  const pick = a => a[ri(a.length)];
+  const shuffled = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = ri(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+  const kinds = ['score', 'collect', 'collect2'];
+  if (tier >= 1) kinds.push('diya', 'diya');
+  if (tier >= 2) kinds.push('garland', 'diyaGarland');
+  if (tier >= 3) kinds.push('kulhad', 'kulhadCollect');
+  const kind = pick(kinds);
+
+  const grid = Array.from({ length: ROWS }, () => Array(COLS).fill('.'));
+  const shape = pick(['full', 'full', 'corners', 'notch']);
+  const setM = (rr, c, ch) => { grid[rr][c] = ch; grid[rr][COLS - 1 - c] = ch; };
+  if (shape === 'corners') { setM(0, 0, 'X'); setM(0, 1, 'X'); setM(1, 0, 'X'); setM(7, 0, 'X'); setM(7, 1, 'X'); setM(6, 0, 'X'); }
+  if (shape === 'notch') { setM(0, 3, 'X'); setM(7, 0, 'X'); }
+  // mirror-symmetric placement in the left half
+  const place = (ch, count, rows, cols) => {
+    const cand = [];
+    for (const rr of rows) for (const c of cols) if (grid[rr][c] === '.') cand.push([rr, c]);
+    const out = shuffled(cand).slice(0, Math.ceil(count / 2));
+    out.forEach(([rr, c]) => setM(rr, c, typeof ch === 'function' ? ch() : ch));
+    return out.length * 2;
+  };
+  const tiles = shuffled(TILES.slice(0, 5).map(t => t.id));
+  const goals = [];
+  let moves = 20;
+  const range = (a, b) => { const o = []; for (let i = a; i <= b; i++) o.push(i); return o; };
+
+  switch (kind) {
+    case 'score': { const t = pick([8000, 9000, 10000, 11000]); goals.push({ type: 'score', target: t }); moves = 15; break; }
+    case 'collect': goals.push({ type: 'collect', tile: tiles[0], count: pick([20, 22, 24]) }); moves = 17; break;
+    case 'collect2': { const c = pick([15, 16, 18]); goals.push({ type: 'collect', tile: tiles[0], count: c }, { type: 'collect', tile: tiles[1], count: c }); moves = 17; break; }
+    case 'diya': { const n = place('D', pick([16, 20, 24]), range(1, 6), range(1, 3)); goals.push({ type: 'diya' }); moves = 16 + Math.round(n * 0.3); break; }
+    case 'garland': { const n = place(() => (tier >= 3 && r() < 0.2 ? 'G' : 'g'), pick([10, 12, 14]), range(2, 6), range(0, 3)); goals.push({ type: 'garland' }); moves = 16 + Math.round(n * 0.4); break; }
+    case 'diyaGarland': {
+      const d = place('D', pick([12, 14, 16]), range(0, 7), range(0, 3));
+      const g = place('g', pick([8, 10]), range(2, 5), range(1, 3));
+      goals.push({ type: 'diya' }, { type: 'garland' }); moves = 19 + Math.round(d * 0.25 + g * 0.35); break;
+    }
+    case 'kulhad': { const n = place(() => (r() < 0.25 ? 'K' : 'k'), pick([10, 12, 14]), range(4, 7), range(0, 3)); goals.push({ type: 'kulhad' }); moves = 16 + Math.round(n * 0.55); break; }
+    case 'kulhadCollect': {
+      const n = place('k', pick([8, 10]), range(5, 7), range(0, 3));
+      goals.push({ type: 'kulhad' }, { type: 'collect', tile: tiles[0], count: pick([14, 16]) }); moves = 15 + Math.round(n * 0.5); break;
+    }
+  }
+  // every kulhad needs at least one playable neighbour, or it could never be cracked
+  for (let rr = 0; rr < ROWS; rr++) for (let c = 0; c < COLS; c++) {
+    if (grid[rr][c] !== 'k' && grid[rr][c] !== 'K') continue;
+    const ok = DIRS4.some(([dr, dc]) => inBounds(rr + dr, c + dc) && '.Dgab'.includes(grid[rr + dr][c + dc]) && grid[rr + dr][c + dc] !== 'X');
+    if (!ok) { grid[rr][c] = '.'; grid[rr][COLS - 1 - c] = '.'; }
+  }
+  let currents;
+  if (tier >= 4 && r() < 0.35) { currents = pick([[3, 4], [2, 5]]); moves += 1; }
+  let colors = 5;
+  if (tier >= 4 && r() < 0.2) { colors = 6; moves += 6; }
+  const stars = [round500(moves * 400), round500(moves * 650), round500(moves * 900)];
+  if (goals[0].type === 'score') stars[0] = Math.max(stars[0], round500(goals[0].target * 1.1));
+  if (stars[1] <= stars[0]) stars[1] = stars[0] + 2500;
+  if (stars[2] <= stars[1]) stars[2] = stars[1] + 2500;
+  const [y, m, d] = key.split('-').map(Number);
+  const dateLabel = new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return {
+    id: `daily-${key}`, daily: true, day: key, tier, kind,
+    seed: hashStr(`masala-board:${key}:${tier}`),
+    ghat: 'Daily Masala', title: DAILY_DISHES[hashStr(key) % DAILY_DISHES.length], dateLabel,
+    moves, colors, stars, goals, currents,
+    layout: grid.map(row => row.join('')),
+    tip: 'A new dish is on the stove every day. Win it for a bonus.'
+  };
+}
+function startDaily() {
+  if (livesNow() <= 0) { showNoLives(); return; }   // the Daily Masala costs a life like other levels
+  closeModal();
+  const L = makeDaily();
+  const d = save.daily;
+  if (d.day !== L.day) { d.day = L.day; d.won = false; d.stars = 0; d.best = 0; persist(); }
+  startLevel(-1, L);
+}
+function winDaily(stars) {
+  const d = save.daily, today = G.L.day;
+  if (d.day !== today) { d.day = today; d.won = false; d.stars = 0; d.best = 0; }
+  const first = !d.won;
+  d.won = true; d.stars = Math.max(d.stars, stars); d.best = Math.max(d.best, G.score);
+  let reward = null;
+  if (first) {
+    d.total = (d.total || 0) + 1;
+    reward = stars === 3 ? { pin: 1, whisk: 1, saffron: 1 } : { pin: 1, whisk: 1 };
+    applyReward(reward);
+  }
+  persist(); syncReminders(); renderStatus();
+  Sound.win();
+  openModal(`
+    <div class="modal-kicker">Daily Masala · ${G.L.dateLabel}</div>
+    <h2>${G.L.title} served!</h2>
+    ${starRow(stars, true)}
+    <div class="final-score">${G.score.toLocaleString()}</div>
+    <p class="reward">${reward ? rewardText(reward) : 'Today\'s reward is already in your dabba.'}</p>
+    <p class="streak-sub">A new dish in <b data-timer="daily">${fmtClock(nextMidnight() - Date.now())}</b></p>
+    <div class="modal-btns">
+      <button class="btn primary" data-act="map">Map</button>
+      <button class="btn ghost" data-act="retry">Replay</button>
+    </div>`);
+}
+
+/* =========================================================
+   Map status bar: lives, streak, Daily Masala card, reminders bell
+   ========================================================= */
+const setText = (el, v) => { if (el && el.textContent !== v) el.textContent = v; };
+const setHTML = (el, v) => { if (el && el.dataset.h !== v) { el.innerHTML = v; el.dataset.h = v; } };
+function renderStatus() {
+  if (!$('#mapStatus')) return;
+  const lives = livesNow();
+  setHTML($('#livesHearts'), heartsHTML(lives));
+  $('#livesPill').classList.toggle('empty', lives === 0);
+  setText($('#livesTimer'), lives >= MAX_LIVES ? 'Full' : `+1 in ${fmtClock(nextLifeIn())}`);
+  const alive = streakAlive(), count = alive ? save.streak.count : 0;
+  setText($('#streakCount'), String(count));
+  $('#streakPill').classList.toggle('cold', !alive);
+  const ts = $('#titleStreak');
+  if (ts) { ts.hidden = !(alive && count > 0); setText(ts, `🔥 ${count}-day streak`); }
+  const today = dayKey(), d = save.daily, won = d.day === today && d.won;
+  const L = makeDaily(today);
+  const sub = won ? `${'★'.repeat(d.stars)}${'☆'.repeat(3 - d.stars)} · new dish in ${fmtClock(nextMidnight() - Date.now())}` : `Today: ${L.title}`;
+  setText($('#dailySub'), sub);
+  setText($('#dailyCta'), won ? '✓' : 'Play ›');
+  $('#dailyCard').classList.toggle('won', won);
+  const bell = $('#btnNotif');
+  bell.hidden = !Native.caps.notifications;
+  setText(bell, save.notif === 'on' ? '🔔' : '🔕');
+}
+function afterMapShown() {
+  if (!$('#screen-map').classList.contains('active')) return;
+  if (!$('#modal').classList.contains('hidden')) return;
+  if (save.streak.pending) { showStreakModal(save.streak.pending); return; }
+  maybeAskNotif();
+}
+
+/* =========================================================
+   Reminders (Android only): "lives are full" + one daily-puzzle nudge.
+   Asked for after the player has lost a life or cleared 3 levels — never
+   on first launch.
+   ========================================================= */
+const DAILY_REMINDER_HOUR = CONFIG.dailyReminderHour || 18;
+function maybeAskNotif() {
+  if (!Native.caps.notifications || save.notif !== null) return;
+  if (!(livesLostThisSession || clearedCount() >= 3)) return;
+  openModal(`
+    <div class="modal-kicker">Reminders</div>
+    <h2>Want a gentle nudge?</h2>
+    <p>We can tell you when your lives are full again, and when a new Daily Masala is ready — never more than one daily reminder.</p>
+    <div class="modal-btns">
+      <button class="btn primary" data-act="notifyes">🔔 Yes, remind me</button>
+      <button class="btn ghost" data-act="notifno">Not now</button>
+    </div>`, 'notif');
+}
+function syncReminders() {
+  if (!Native.caps.notifications) return;
+  const on = save.notif === 'on';
+  const doneToday = save.daily.day === dayKey() && save.daily.won;
+  const at = new Date(); at.setHours(DAILY_REMINDER_HOUR, 0, 0, 0);
+  if (doneToday || at.getTime() <= Date.now() + 60000) at.setDate(at.getDate() + 1);
+  Native.post({
+    type: 'reminders', enabled: on,
+    livesFullAt: on ? livesFullAt() : 0,
+    dailyAt: on ? at.getTime() : 0,
+    streak: streakAlive() ? save.streak.count : 0
+  });
+}
+$('#btnNotif').addEventListener('click', () => {
+  Sound.unlock(); Sound.click();
+  if (save.notif === 'on') {
+    openModal(`<h2>Reminders are on</h2><p>Lives-full alerts and one Daily Masala reminder a day.</p>
+      <div class="modal-btns"><button class="btn primary" data-act="close">Keep them</button><button class="btn ghost" data-act="notifoff">Turn off</button></div>`);
+  } else Native.post({ type: 'notifPermission' });
+});
+if (Native.caps.privacyOptions) {
+  const ac = $('#btnAdChoices'); ac.hidden = false;
+  ac.addEventListener('click', () => { Sound.click(); Native.post({ type: 'privacyOptions' }); });
+}
+$('#dailyCard').addEventListener('click', () => { Sound.unlock(); Sound.click(); startDaily(); });
+$('#streakPill').addEventListener('click', () => {
+  Sound.unlock(); Sound.click();
+  const st = save.streak, alive = streakAlive();
+  openModal(`<div class="modal-kicker">Daily streak</div><h2>🔥 ${alive ? st.count : 0} ${alive && st.count === 1 ? 'day' : 'days'}</h2>
+    <p>Open the game every day for a reward — Day 7 brings the big masala box. Best streak: <b>${st.best || 0} days</b>.</p>
+    <p class="streak-note">${st.shield > 0 ? '🛡️ Your Saffron Shield will forgive one missed day.' : 'Reach Day 7 to earn a Saffron Shield, which forgives one missed day.'}</p>
+    <div class="modal-btns"><button class="btn primary" data-act="close">OK</button></div>`);
+});
+$('#livesPill').addEventListener('click', () => {
+  Sound.unlock(); Sound.click();
+  const n = livesNow();
+  if (n === 0) { showNoLives(); return; }
+  toast(n >= MAX_LIVES ? 'Lives are full — go cook!' : `${n} of ${MAX_LIVES} lives · next one in ${fmtClock(nextLifeIn())}`);
+});
+
+/* ---------- back button (Android) ---------- */
+function handleBack() {
+  const modalOpen = !$('#modal').classList.contains('hidden');
+  if (modalOpen) {
+    const card = $('#modalCard');
+    for (const act of ['close', 'stay', 'claim', 'notifno', 'map', 'recipe']) {
+      const b = card.querySelector(`[data-act="${act}"]`);
+      if (b && !b.disabled) { b.click(); return true; }
+    }
+    if (card.querySelector('[data-act="start"]')) { closeModal(); goMap(); return true; }
+    return true;   // e.g. waiting for a video — swallow
+  }
+  if ($('#screen-game').classList.contains('active')) { $('#btnBack').click(); return true; }
+  if ($('#screen-map').classList.contains('active')) { show('title'); renderStatus(); return true; }
+  return false;
+}
+
+/* ---------- 1-second ticker: countdowns, refills, day rollover ---------- */
+let tickDay = dayKey();
+function tick() {
+  const k = dayKey();
+  if (k !== tickDay) {
+    tickDay = k;
+    checkStreak(); syncReminders();
+    if ($('#screen-map').classList.contains('active')) afterMapShown();
+  }
+  const before = save.lives;
+  refreshLives();
+  if (!$('#screen-game').classList.contains('active')) renderStatus();
+  $$('[data-timer]').forEach(el => setText(el, el.dataset.timer === 'life' ? fmtClock(nextLifeIn()) : fmtClock(nextMidnight() - Date.now())));
+  if (save.lives > before && $('#modalCard').dataset.kind === 'nolives' && !$('#modal').classList.contains('hidden')) {
+    closeModal(); toast('A life is back — go cook!'); Sound.born();
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) syncReminders(); else tick(); });
 
 /* ---------- buttons ---------- */
 $('#btnPlay').addEventListener('click', () => { Sound.unlock(); Sound.click(); goMap(); });
@@ -1256,7 +1786,8 @@ if (Native.on) {
 $('#btnBack').addEventListener('click', () => {
   Sound.click();
   if (!G || G.over) { goMap(); return; }
-  openModal(`<h2>Leave the kitchen?</h2><p>Your progress on this level will be lost.</p>
+  const cost = G && G.touched ? ` Leaving now uses 1 ${HEART_ICON}.` : '';
+  openModal(`<h2>Leave the kitchen?</h2><p>Your progress on this level will be lost.${cost}</p>
     <div class="modal-btns"><button class="btn primary" data-act="stay">Keep cooking</button><button class="btn ghost" data-act="leave">Leave</button></div>`);
 });
 function syncMute() { $$('#btnMute, #btnMuteMap').forEach(b => { b.textContent = save.muted ? '🔇' : '🔊'; }); }
@@ -1304,9 +1835,23 @@ document.addEventListener('touchmove', e => {
   if (e.touches.length > 1 || e.scale && e.scale !== 1) e.preventDefault();
 }, { passive: false });
 
+/* ---------- boot ---------- */
+if (save.pendingLoss !== null && save.pendingLoss !== undefined) {
+  // the app was closed in the middle of a level
+  save.pendingLoss = null; loseLife();
+  setTimeout(() => toast('An unfinished level used 1 life'), 800);
+}
+refreshLives();
+checkStreak();
+renderStatus();
+syncReminders();
+setInterval(tick, 1000);
+
 // debug hook for testing in the console
 window.__MM = {
-  get state() { return G; }, startLevel, findMove, trySwap,
+  get state() { return G; }, get save() { return save; }, startLevel, findMove, trySwap,
+  makeDaily, startDaily, dailyTier, findMatches, goalProgress, refreshLives, levels: LEVELS,
+  swapData, goalStatus, swappable,
   allMoves() {
     const out = [];
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) for (const [dr, dc] of [[0, 1], [1, 0]]) {
